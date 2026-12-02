@@ -1,0 +1,8 @@
+raw/
+plans/
+runs/
+collector.lock
+twse-calendar.json
+__pycache__/
+*.pyc
+.env*
