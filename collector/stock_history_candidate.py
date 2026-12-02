@@ -15,6 +15,7 @@ import collector_candidate as collector
 import persistence_candidate as persistence
 import database_executor as database
 from trading_calendar import trading_status
+from durable_evidence import sync_directory, write_evidence, replace_record
 
 BASE = Path(__file__).resolve().parent
 DATA_ROOT = Path(os.environ.get(
@@ -27,6 +28,7 @@ PLANS = DATA_ROOT / "plans"
 RUNS = DATA_ROOT / "runs"
 RUNS.mkdir(mode=0o700, exist_ok=True)
 PLANS.mkdir(mode=0o700, exist_ok=True)
+sync_directory(DATA_ROOT)
 
 TZ = ZoneInfo("Asia/Taipei")
 
@@ -118,6 +120,7 @@ RUN_ID = datetime.now(TZ).strftime(
 )
 RUN_DATE = None
 RUN_PLAN_SHA256 = None
+RUN_PLAN_FILE = None
 RUN_STATUS = None
 
 
@@ -130,24 +133,23 @@ def save_run_result(day, status, error=None):
         "recorded_at": datetime.now(TZ).isoformat(),
         "status": status,
         "error": error,
-        "plan_sha256": RUN_PLAN_SHA256
+        "plan_sha256": RUN_PLAN_SHA256,
+        "plan_file": RUN_PLAN_FILE,
+        "raw_evidence": dict(collector.EVIDENCE)
     }
 
     path = RUNS / f"run-{RUN_ID}.json"
-    temp = path.with_suffix(".tmp")
-
-    with temp.open("w", encoding="utf-8") as f:
-        json.dump(record, f, ensure_ascii=False, indent=2)
-        f.flush()
-        os.fsync(f.fileno())
-
-    os.replace(temp, path)
+    replace_record(path, json.dumps(
+        record, ensure_ascii=False, indent=2
+    ).encode("utf-8"))
 
     RUN_STATUS = status
     print(f"RUN_RECORD={path}")
 
 
 def check_unresolved_runs():
+    for path in sorted(RUNS.glob("run-*.tmp")):
+        raise PermissionError(f"UNRESOLVED_TEMP_RECORD:{path.name}")
     for path in sorted(RUNS.glob("run-*.json")):
         record = json.loads(
             path.read_text(encoding="utf-8")
@@ -166,7 +168,7 @@ def check_unresolved_runs():
 
 
 def main():
-    global RUN_DATE, RUN_PLAN_SHA256
+    global RUN_DATE, RUN_PLAN_SHA256, RUN_PLAN_FILE, RUN_STATUS
     ap = argparse.ArgumentParser()
 
     ap.add_argument(
@@ -273,12 +275,10 @@ def main():
 
     path = PLANS / f"stock-plan-{day}-{stamp}.sql"
 
-    with path.open("x", encoding="utf-8") as f:
-        f.write(sql)
-
-    digest = hashlib.sha256(
-        path.read_bytes()
-    ).hexdigest()
+    payload = sql.encode("utf-8")
+    write_evidence(path, payload)
+    digest = hashlib.sha256(payload).hexdigest()
+    RUN_PLAN_FILE = path.name
 
     print(f"MARKET_ROWS={len(market)}")
     print(f"FUNDAMENTAL_ROWS={len(fundamentals)}")
@@ -286,6 +286,9 @@ def main():
     RUN_PLAN_SHA256 = digest
     print(f"PLAN_SHA256={digest}")
     if args.apply:
+        if set(collector.EVIDENCE) != {"MI_INDEX", "BWIBBU_d"}:
+            raise ValueError("MISSING_RAW_EVIDENCE")
+        RUN_STATUS = "COMMIT_PENDING"
         save_run_result(day, "COMMIT_PENDING")
         try:
             database.execute_transaction(sql, apply=True)

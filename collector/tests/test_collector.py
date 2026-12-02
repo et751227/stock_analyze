@@ -12,6 +12,7 @@ BASE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BASE))
 import database_executor as db
 import persistence_candidate as persistence
+from durable_evidence import write_evidence, replace_record
 
 DAY = "2020-01-02"
 
@@ -85,6 +86,26 @@ class CollectorTests(unittest.TestCase):
         row.update(snapshot_date=DAY, code="0050", name="bad\nvalue", source="TWSE_RWD_MI_INDEX")
         with self.assertRaisesRegex(ValueError, "INVALID_COPY_CONTROL_CHARACTER"):
             persistence.build_upsert("stock_day_snapshots", persistence.MARKET_COLUMNS, [row], DAY)
+
+    def test_durable_evidence(self):
+        path = self.root / "evidence.bin"
+        write_evidence(path, b"original")
+        self.assertEqual(path.read_bytes(), b"original")
+        with self.assertRaises(FileExistsError):
+            write_evidence(path, b"replacement")
+        record = self.root / "record.json"
+        replace_record(record, b"pending")
+        replace_record(record, b"committed")
+        self.assertEqual(record.read_bytes(), b"committed")
+        self.assertFalse(record.with_suffix(".tmp").exists())
+
+    def test_leftover_record_blocks_apply(self):
+        runs = self.root / "runs"
+        runs.mkdir()
+        (runs / "run-interrupted.tmp").write_text("partial")
+        self.env.update(STOCK_HISTORY_ALLOW_WRITE="1",
+                        STOCK_HISTORY_POSTGRES_CONTAINER="test-db")
+        self.assertIn("UNRESOLVED_TEMP_RECORD", self.cli("--apply", code=1))
 
     def test_executor_mock(self):
         with patch.dict(os.environ, {"STOCK_HISTORY_ALLOW_WRITE": "1",

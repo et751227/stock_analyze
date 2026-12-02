@@ -11,6 +11,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import requests
+from durable_evidence import write_evidence
 
 BASE = "https://www.twse.com.tw/rwd/zh/afterTrading"
 import os
@@ -21,6 +22,7 @@ DATA_ROOT = Path(os.environ.get(
 
 RAW = DATA_ROOT / "raw"
 RAW.mkdir(mode=0o700, exist_ok=True)
+EVIDENCE = {}
 
 def fetch(dataset, day, params):
     response = requests.get(
@@ -41,7 +43,7 @@ def fetch(dataset, day, params):
     ).strftime("%Y%m%dT%H%M%S%f")
 
     path = RAW / f"{dataset}-{day}-{stamp}.json"
-    path.write_bytes(raw)
+    write_evidence(path, raw)
 
     metadata = {
         "dataset": dataset,
@@ -54,10 +56,16 @@ def fetch(dataset, day, params):
         ).isoformat()
     }
 
-    path.with_suffix(".meta.json").write_text(
-        json.dumps(metadata, ensure_ascii=False, indent=2),
-        encoding="utf-8"
-    )
+    meta_path = path.with_suffix(".meta.json")
+    write_evidence(meta_path, json.dumps(
+        metadata, ensure_ascii=False, indent=2
+    ).encode("utf-8"))
+    EVIDENCE[dataset] = {
+        "raw_file": path.name,
+        "sha256": digest,
+        "metadata_file": meta_path.name,
+        "metadata_sha256": hashlib.sha256(meta_path.read_bytes()).hexdigest()
+    }
 
     print(f"RAW_FILE={path.name}")
     print(f"SHA256={digest}")
